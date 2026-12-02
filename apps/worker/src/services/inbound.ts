@@ -131,6 +131,18 @@ export async function handleInbound(
   env: Env,
   ctx: ExecCtx,
 ): Promise<void> {
+  const toAddress = normalizeEmail(message.to);
+  const domain = getEmailDomain(toAddress);
+  if (env.claimed_recipient_domains?.has(domain)) {
+    const recipient = await env.db.prepare(
+      "SELECT 1 FROM mailboxes m JOIN users u ON u.id = m.user_id WHERE m.address = ? AND u.status = 'active'",
+    ).bind(toAddress).first();
+    if (!recipient) {
+      message.setReject('Recipient unavailable');
+      return;
+    }
+  }
+
   // 设置读取（isolate 内存缓存未命中时直读 D1）与原文缓冲、解析重叠，提码前才等待
   const settingsReady = getSettings(env, ctx);
 
@@ -158,8 +170,6 @@ export async function handleInbound(
     } as unknown as Awaited<ReturnType<typeof PostalMime.parse>>;
   }
 
-  const toAddress = normalizeEmail(message.to);
-  const domain = getEmailDomain(toAddress);
   const fromAddress = normalizeEmail(email.from?.address);
   const fromName = (email.from?.name || getNameFromEmail(fromAddress)).trim().slice(0, 512);
 

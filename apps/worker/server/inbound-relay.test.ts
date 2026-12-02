@@ -29,6 +29,22 @@ describe('Authenticated incoming mail relay', () => {
     expect((await db.prepare('SELECT COUNT(*) AS count FROM messages').first<{ count: number }>())!.count).toBe(1);
     await waitOnExecutionContext(ctx);
   });
+  it('accepts only existing active-user mailboxes on a restricted domain', async () => {
+    const domain = 'business.example';
+    const to = 'sales@' + domain;
+    const guarded = { ...env, claimed_recipient_domains: new Set([domain]) };
+    await updateSettings(env, { domains: { list: [{ domain, public: false, perUserLimit: 0 }] } });
+    const ctx = createExecutionContext();
+    const deliver = () => receiveRelay(request({ to }), guarded, secret, ctx);
+
+    expect((await deliver()).status).toBe(422);
+    const user = await db.prepare("INSERT INTO users (username,password_hash,role,status) VALUES ('sales-owner','test','user','active') RETURNING id").first<{ id: number }>();
+    await db.prepare('INSERT INTO mailboxes (address,domain,user_id) VALUES (?,?,?)').bind(to, domain, user!.id).run();
+    expect((await deliver()).status).toBe(200);
+    await waitOnExecutionContext(ctx);
+    await db.prepare('DELETE FROM mailboxes WHERE address = ?').bind(to).run();
+    expect((await deliver()).status).toBe(422);
+  });
   it('rejects a recipient outside the configured domains', async () => {
     expect((await receiveRelay(request({ to: 'someone@example.org' }), env, secret, createExecutionContext())).status).toBe(422);
   });

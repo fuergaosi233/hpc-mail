@@ -37,6 +37,7 @@ const env = {
   // SECRET_BOX_KEY 是采购凭据与代理密码的加密密钥（base64 32 字节，不设则由 JWT_SECRET 派生）。
   cf_api_token: process.env.CF_API_TOKEN || undefined, cf_account_id: process.env.CF_ACCOUNT_ID || undefined,
   worker_name: process.env.CF_EMAIL_WORKER_NAME || undefined, secret_box_key: process.env.SECRET_BOX_KEY || undefined,
+  claimed_recipient_domains: new Set((process.env.CLAIMED_RECIPIENT_DOMAINS ?? '').split(',').map(domain => domain.trim().toLowerCase()).filter(Boolean)),
   assets: { async fetch(request: Request) {
     let pathname: string;
     try { pathname = decodeURIComponent(new URL(request.url).pathname); } catch { return new Response('Bad Request', { status: 400 }); }
