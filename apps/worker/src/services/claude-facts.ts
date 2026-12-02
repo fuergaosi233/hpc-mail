@@ -16,10 +16,6 @@ const OFFICIAL = `(${FROM} LIKE '%@email.claude.com' OR ${FROM} LIKE '%@mail.ant
     OR ${FROM} LIKE '%@research.anthropic.com' OR ${FROM} LIKE '%anthropic-safeguards%')`;
 const SUSPENDED = `subject LIKE 'Your account has been suspended%'`;
 const PAID = `(subject LIKE 'Your receipt from Anthropic%' OR subject LIKE '%subscription is confirmed%')`;
-/** 订阅确认主题里的套餐名（Your Max subscription is confirmed）；收据主题不带套餐 */
-const PLAN = `CASE WHEN subject LIKE '%Max%subscription is confirmed%' THEN 'Max'
-  WHEN subject LIKE '%Team%subscription is confirmed%' THEN 'Team'
-  WHEN subject LIKE '%Pro%subscription is confirmed%' THEN 'Pro' END`;
 const ACCOUNT = `(${SUSPENDED} OR ${PAID} OR subject LIKE 'Welcome to Claude%' OR ${FROM} LIKE '%@email.claude.com')`;
 
 /**
@@ -51,26 +47,45 @@ export async function harvestRecentClaudeFacts(env: Env, sinceMs: number): Promi
   return result.meta.changes ?? 0;
 }
 
+/*
+ * 展示用口径（GET /api/mailboxes/claude-status），比上面的 facts 归纳更宽：线上号多是 Claude Team 成员，
+ * 信号是团队邀请、席位升级、访问暂停，而非个人订阅。facts 口径影响随机分配，保持不变。
+ * 主题取自 2026-12 生产库实际来信；PostgreSQL 的 LIKE 区分大小写，引号有 ' 与 ’ 两种，用 % 跨过。
+ */
+const INVITE = `subject LIKE 'You%re invited to join % on Claude%'`;
+const SEAT_UPGRADED = `subject LIKE 'Your seat was upgraded%'`;
+const ON_HOLD = `(subject LIKE 'Your access to Claude is on hold%' OR subject LIKE '%payment to Anthropic%unsuccessful%')`;
+const PAYMENT = `(${PAID} OR ${SEAT_UPGRADED})`;
+const SHOWN_ACCOUNT = `(${ACCOUNT} OR ${INVITE} OR ${SEAT_UPGRADED} OR ${ON_HOLD})`;
+const CONFIRMED_PLAN = `CASE WHEN subject LIKE '%Max%subscription is confirmed%' THEN 'Max'
+  WHEN subject LIKE '%Team%subscription is confirmed%' THEN 'Team'
+  WHEN subject LIKE '%Pro%subscription is confirmed%' THEN 'Pro' END`;
+
 /** CASE 包一层：PostgreSQL 的 boolean 不能直接 MAX */
 const flag = (condition: string) => `MAX(CASE WHEN ${condition} THEN 1 ELSE 0 END) OVER (PARTITION BY m.address)`;
+const latest = (condition: string) => `MAX(CASE WHEN ${condition} THEN m.created_at END) OVER (PARTITION BY m.address)`;
+/** 满足条件的最近一封的某个值 */
+const latestValue = (value: string, condition: string) => `FIRST_VALUE(CASE WHEN ${condition} THEN ${value} END) OVER (PARTITION BY m.address
+  ORDER BY CASE WHEN ${condition} THEN 0 ELSE 1 END, m.created_at DESC, m.id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)`;
 
 /**
  * 每个邮箱的 Claude 账号阶段：现存官方来信实时归纳（不等 cron），再与 claude_address_facts 合并
- * （邮件被永久删除后事实仍在）。只读范围内邮箱的来信，走 address 索引。
+ * （邮件被永久删除后注册/付费/封号仍在）。只读范围内邮箱的来信，走 address 索引。
  * 口径片段只引用 subject/from_address，mailboxes 没有同名列，所以不加表前缀。
  */
 export async function listMailboxClaudeStatus(env: Env, scope: { userId: number } | { all: true }): Promise<MailboxClaudeStatus[]> {
   const where = 'userId' in scope ? 'mb.user_id = ?' : '1 = 1';
   const binds = 'userId' in scope ? [scope.userId] : [];
-  const live = env.db.prepare(`SELECT address, subject, created_at, suspended, paid, account, first_at, suspended_at, paid_at, plan FROM (
+  const live = env.db.prepare(`SELECT address, subject, created_at, suspended, paid, account, seat, first_at, suspended_at,
+      paid_at, hold_at, plan, invite FROM (
       SELECT m.address, m.subject, m.created_at,
         ROW_NUMBER() OVER (PARTITION BY m.address ORDER BY m.created_at DESC, m.id DESC) AS rn,
-        ${flag(SUSPENDED)} AS suspended, ${flag(PAID)} AS paid, ${flag(ACCOUNT)} AS account,
+        ${flag(SUSPENDED)} AS suspended, ${flag(PAYMENT)} AS paid, ${flag(SHOWN_ACCOUNT)} AS account, ${flag(SEAT_UPGRADED)} AS seat,
         MIN(m.created_at) OVER (PARTITION BY m.address) AS first_at,
         MIN(CASE WHEN ${SUSPENDED} THEN m.created_at END) OVER (PARTITION BY m.address) AS suspended_at,
-        MAX(CASE WHEN ${PAID} THEN m.created_at END) OVER (PARTITION BY m.address) AS paid_at,
-        FIRST_VALUE(${PLAN}) OVER (PARTITION BY m.address ORDER BY CASE WHEN ${PLAN} IS NULL THEN 1 ELSE 0 END, m.created_at DESC, m.id DESC
-          ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS plan
+        ${latest(PAYMENT)} AS paid_at, ${latest(ON_HOLD)} AS hold_at,
+        ${latestValue(CONFIRMED_PLAN, `${CONFIRMED_PLAN} IS NOT NULL`)} AS plan,
+        ${latestValue('subject', INVITE)} AS invite
       FROM mailboxes mb JOIN messages m ON m.address = mb.address
       WHERE ${where} AND m.direction = 'inbound' AND m.send_channel <> 'internal' AND ${OFFICIAL}
     ) t WHERE rn = 1`).bind(...binds);
@@ -78,22 +93,23 @@ export async function listMailboxClaudeStatus(env: Env, scope: { userId: number 
     FROM claude_address_facts f JOIN mailboxes mb ON mb.address = f.address WHERE ${where}`).bind(...binds);
   const [liveResult, factsResult] = await env.db.batch([live, facts]);
 
-  type Entry = { paid: boolean; suspended: boolean; account: boolean; first: number | null; suspendedAt: number | null; last: number | null; subject: string | null;
-    paidAt: number | null; plan: string | null };
-  const entries = new Map<string, Entry>();
-  const minOf = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b));
   const num = (value: unknown) => (value === null || value === undefined ? null : Number(value));
   const truthy = (value: unknown) => value === true || Number(value) > 0;
+  const minOf = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b));
+  const empty: ClaudeEvidence = { paid: false, suspended: false, account: false, seat: false, first: null, suspendedAt: null,
+    last: null, subject: null, paidAt: null, holdAt: null, plan: null, team: null };
+  const entries = new Map<string, ClaudeEvidence>();
   for (const row of (liveResult?.results ?? []) as Record<string, unknown>[]) {
     entries.set(String(row.address), {
-      paid: truthy(row.paid), suspended: truthy(row.suspended), account: truthy(row.account),
+      paid: truthy(row.paid), suspended: truthy(row.suspended), account: truthy(row.account), seat: truthy(row.seat),
       first: num(row.first_at), suspendedAt: num(row.suspended_at), last: num(row.created_at), subject: (row.subject as string | null) ?? null,
-      paidAt: num(row.paid_at), plan: (row.plan as string | null) ?? null,
+      paidAt: num(row.paid_at), holdAt: num(row.hold_at), plan: (row.plan as string | null) ?? null,
+      team: teamFromInvite(row.invite as string | null),
     });
   }
   for (const row of (factsResult?.results ?? []) as Record<string, unknown>[]) {
     const address = String(row.address);
-    const entry = entries.get(address) ?? { paid: false, suspended: false, account: false, first: null, suspendedAt: null, last: null, subject: null, paidAt: null, plan: null };
+    const entry = entries.get(address) ?? empty;
     entries.set(address, {
       ...entry, account: true, paid: entry.paid || truthy(row.paid), suspended: entry.suspended || truthy(row.suspended),
       first: minOf(entry.first, num(row.first_seen_at)), suspendedAt: minOf(entry.suspendedAt, num(row.suspended_at)),
@@ -108,15 +124,31 @@ export async function listMailboxClaudeStatus(env: Env, scope: { userId: number 
     suspendedAt: iso(e.suspendedAt),
     lastMailAt: iso(e.last),
     lastSubject: e.subject,
-    plan: e.plan,
+    plan: e.plan ?? (e.seat ? 'Team Premium' : e.team ? 'Team' : null),
+    team: e.team,
     lastPaidAt: iso(e.paidAt),
+    holdAt: iso(e.holdAt),
     // 封号后不再续费；没有现存付款来信就无从推算
     nextRenewalAt: e.paidAt === null || e.suspended ? null : iso(addMonthUtc(e.paidAt)),
   }));
 }
 
-export function claudeStatusOf(e: { suspended: boolean; paid: boolean; account: boolean }): Exclude<ClaudeAccountStatus, 'pending'> {
-  return e.suspended ? 'suspended' : e.paid ? 'paid' : e.account ? 'registered' : 'signing_in';
+interface ClaudeEvidence {
+  paid: boolean; suspended: boolean; account: boolean; seat: boolean;
+  first: number | null; suspendedAt: number | null; last: number | null; subject: string | null;
+  paidAt: number | null; holdAt: number | null; plan: string | null; team: string | null;
+}
+
+/** 「You’re invited to join U Nus on Claude」→ U Nus */
+export function teamFromInvite(subject: string | null): string | null {
+  return subject?.match(/invited to join (.+?) on Claude/)?.[1]?.trim() || null;
+}
+
+/** 暂停只看最近一次：之后又有付款（收据/席位升级）视为已恢复 */
+export function claudeStatusOf(e: Pick<ClaudeEvidence, 'suspended' | 'paid' | 'account' | 'paidAt' | 'holdAt'>): Exclude<ClaudeAccountStatus, 'pending'> {
+  if (e.suspended) return 'suspended';
+  if (e.holdAt !== null && (e.paidAt === null || e.holdAt > e.paidAt)) return 'on_hold';
+  return e.paid ? 'paid' : e.account ? 'registered' : 'signing_in';
 }
 
 /** 按月订阅：下一个续费日 = 最近一次付款加一个日历月（UTC，月末对齐：1/31 → 2/28） */

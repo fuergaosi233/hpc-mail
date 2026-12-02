@@ -11,8 +11,9 @@ import { formatDateTime } from '@/lib/format';
 export const CLAUDE_STATUS_META: Record<ClaudeAccountStatus, { label: string; tone: BadgeTone; hint: string }> = {
   pending: { label: '待注册', tone: 'neutral', hint: '还没收到 Claude 官方来信' },
   signing_in: { label: '注册中', tone: 'caution', hint: '只收到登录链接等官方来信，还没有欢迎信' },
-  registered: { label: '已注册', tone: 'accent', hint: '收到欢迎信或 Claude 产品邮件' },
-  paid: { label: '已付费', tone: 'positive', hint: '收到 Anthropic 收据或订阅确认' },
+  registered: { label: '已注册', tone: 'accent', hint: '收到欢迎信、Claude 产品邮件或团队邀请' },
+  paid: { label: '已付费', tone: 'positive', hint: '收到 Anthropic 收据、订阅确认或席位升级' },
+  on_hold: { label: '已暂停', tone: 'caution', hint: '收到访问暂停或扣款失败通知，之后没有新的付款' },
   suspended: { label: '已封号', tone: 'critical', hint: '收到账号封禁通知' },
 };
 
@@ -40,8 +41,10 @@ function describe(info: MailboxClaudeStatus | undefined, status: ClaudeAccountSt
   if (info?.paid && status === 'suspended') lines.push('封号前已付费');
   if (info?.firstSeenAt) lines.push(`首封官方来信：${formatDateTime(info.firstSeenAt)}`);
   if (info?.suspendedAt) lines.push(`封号通知：${formatDateTime(info.suspendedAt)}`);
+  if (info?.team) lines.push(`团队：${info.team}`);
   if (info?.plan) lines.push(`套餐：${info.plan}`);
   if (info?.lastPaidAt) lines.push(`最近付款：${formatDateTime(info.lastPaidAt)}`);
+  if (info?.holdAt) lines.push(`暂停/扣款失败：${formatDateTime(info.holdAt)}`);
   if (info?.nextRenewalAt) lines.push(`下次续费（按月推算）：${formatDateTime(info.nextRenewalAt)}`);
   if (info?.lastSubject) lines.push(`最近来信：${info.lastSubject}${info.lastMailAt ? `（${formatDateTime(info.lastMailAt)}）` : ''}`);
   return lines.join('\n');
@@ -68,7 +71,7 @@ export function ClaudeStatusBadge({ byAddress, address }: { byAddress: Map<strin
     <span className="inline-flex flex-wrap items-center gap-1.5">
       <Badge tone={meta.tone} title={describe(info, status)} aria-label={`Claude ${meta.label}`}>
         {meta.label}
-        {info?.plan && status === 'paid' && <span>{info.plan}</span>}
+        {info?.plan && (status === 'paid' || status === 'on_hold') && <span>{info.plan}</span>}
         {status === 'suspended' && info?.paid && <span className="opacity-70">·付费</span>}
       </Badge>
       {renewal && (

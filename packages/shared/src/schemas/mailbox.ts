@@ -168,10 +168,11 @@ export interface SharedMailboxView {
 
 /**
  * 每个邮箱默认都会注册 Claude，按官方来信推断账号所处阶段（根据历史来信判定，未校验 DKIM）：
- * pending 还没收到官方来信；signing_in 只收到登录链接等、尚无注册迹象；registered 收到欢迎信或产品邮件；
- * paid 收到收据或订阅确认；suspended 收到封号信（不论是否付费）。优先级 suspended > paid > registered > signing_in > pending。
+ * pending 还没收到官方来信；signing_in 只收到登录链接等、尚无注册迹象；registered 收到欢迎信、产品邮件或团队邀请；
+ * paid 收到收据、订阅确认或席位升级；on_hold 访问暂停或扣款失败且之后没有新付款；suspended 收到封号信（不论是否付费）。
+ * 优先级 suspended > on_hold > paid > registered > signing_in > pending。
  */
-export const CLAUDE_ACCOUNT_STATUSES = ['pending', 'signing_in', 'registered', 'paid', 'suspended'] as const;
+export const CLAUDE_ACCOUNT_STATUSES = ['pending', 'signing_in', 'registered', 'paid', 'on_hold', 'suspended'] as const;
 export type ClaudeAccountStatus = (typeof CLAUDE_ACCOUNT_STATUSES)[number];
 
 /** GET /api/mailboxes/claude-status：只返回有官方来信或账号事实的地址，缺席即 pending */
@@ -186,10 +187,14 @@ export interface MailboxClaudeStatus {
   /** 最近一封官方来信：现存邮件里才有（邮件永久删除后只剩账号事实） */
   lastMailAt: string | null;
   lastSubject: string | null;
-  /** 订阅确认主题里的套餐（Pro/Max/Team），只有收据时为 null */
+  /** 套餐：订阅确认里的 Pro/Max/Team；否则席位升级为 Team Premium、只有团队邀请为 Team；都没有为 null */
   plan: string | null;
-  /** 最近一封收据或订阅确认的时间（现存邮件） */
+  /** 最近一封团队邀请里的团队名 */
+  team: string | null;
+  /** 最近一封收据、订阅确认或席位升级的时间（现存邮件） */
   lastPaidAt: string | null;
-  /** 按月订阅推算的下次续费日 = lastPaidAt + 1 个日历月；已封号或无付款来信为 null。过了这天还没有新收据即可能未续费 */
+  /** 最近一封访问暂停或扣款失败通知的时间 */
+  holdAt: string | null;
+  /** 按月推算的下次续费日 = lastPaidAt + 1 个日历月；已封号或无付款来信为 null。过了这天还没有新付款即可能未续费 */
   nextRenewalAt: string | null;
 }
