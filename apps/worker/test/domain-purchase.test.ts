@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DomainPurchaseBatchView, DomainPurchaseStatus } from '@hpc-mail/shared';
+import { MAX_SYSTEM_DOMAINS, type DomainPurchaseBatchView, type DomainPurchaseStatus } from '@hpc-mail/shared';
 import { createDb } from '../src/db/client.js';
 import { adminAuditLogs, mailboxes, users } from '../src/db/schema.js';
 import { signToken } from '../src/lib/jwt.js';
@@ -178,8 +178,8 @@ describe('域名采购：确认', () => {
     expect(ok.status).toBe('processing');
     expect(ok.items!.find((item) => item.domain === names[1])).toMatchObject({ status: 'skipped', skipReason: 'not_selected' });
 
-    // 系统域名：已有 63 个 + 选 2 个 > 64
-    const existing = Array.from({ length: 63 }, (_, i) => `sys${i}-${Date.now()}.com`);
+    // 系统域名：已有上限减 1 个 + 选 2 个 > 上限
+    const existing = Array.from({ length: MAX_SYSTEM_DOMAINS - 1 }, (_, i) => `sys${i}-${Date.now()}.com`);
     t = await setupPurchase({}, existing);
     names = [t.domain('a'), t.domain('b')];
     batch = await quote(names);
