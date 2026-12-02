@@ -13,6 +13,8 @@ export const queryKeys = {
   mailboxes: {
     root: ['mailboxes'] as const,
     list: (scope: 'mine' | 'all') => ['mailboxes', 'list', scope] as const,
+    /** 每个邮箱的 Claude 账号阶段（根据官方来信判定） */
+    claudeStatus: (scope: 'mine' | 'all') => ['mailboxes', 'claude-status', scope] as const,
     availability: (localPart: string, domain: string) =>
       ['mailboxes', 'availability', domain, localPart] as const,
     shared: ['mailboxes', 'shared'] as const,

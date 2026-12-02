@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AtSign, Inbox, MoreHorizontal, Pencil, Plus, Share2, Trash2 } from 'lucide-react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import type { Mailbox, MyProxyBinding } from '@hpc-mail/shared';
+import type { ClaudeAccountStatus, Mailbox, MailboxClaudeStatus, MyProxyBinding } from '@hpc-mail/shared';
 import { invalidateMailboxOwnership, queryKeys } from '@/api/query-keys';
 import { mailboxApi } from '@/api/resources';
 import { PageHeader } from '@/components/page-header';
@@ -29,6 +29,7 @@ import { formatDateTime } from '@/lib/format';
 import { useDomains } from '@/lib/use-config';
 import { useIsMobile } from '@/lib/use-media-query';
 import { ClaimDialog } from './claim-dialog';
+import { ClaudeStatusBadge, ClaudeStatusFilter, claudeStatusOf, useClaudeStatus } from './claude-status';
 import { useMailboxesQuery, useSharedMailboxesQuery } from './use-mailboxes';
 import { OwnMailboxShareDialog } from './mailbox-share-dialog';
 import { MyProxyBadge } from './my-proxy-badge';
@@ -188,12 +189,14 @@ function AddressCell({ address, proxy }: { address: string; proxy?: MyProxyBindi
 function MailboxCards({
   items,
   proxies,
+  claude,
   onEdit,
   onRelease,
   onShare,
 }: {
   items: Mailbox[];
   proxies: Map<string, MyProxyBinding>;
+  claude: Map<string, MailboxClaudeStatus> | undefined;
   onEdit: (mailbox: Mailbox) => void;
   onRelease: (mailbox: Mailbox) => void;
   onShare: (mailbox: Mailbox) => void;
@@ -208,6 +211,7 @@ function MailboxCards({
           subtitle={mailbox.displayName || undefined}
           meta={
             <>
+              <ClaudeStatusBadge byAddress={claude} address={mailbox.address} />
               <span>{mailbox.messageCount} 封邮件</span>
               <span>认领于 {formatDateTime(mailbox.createdAt)}</span>
             </>
@@ -254,6 +258,8 @@ export function MailboxesPage() {
   const { data: mailboxes, isLoading, isError, error, refetch } = useMailboxesQuery(false);
   const shared = useSharedMailboxesQuery();
   const { byAddress: proxies } = useMyProxies();
+  const { byAddress: claude } = useClaudeStatus(false);
+  const [claudeFilter, setClaudeFilter] = useState<ClaudeAccountStatus | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const [claimOpen, setClaimOpen] = useState(false);
   /** 认领弹窗预选的域名：/mailboxes?claim=1&domain=… 带入 */
@@ -285,7 +291,11 @@ export function MailboxesPage() {
     );
   }, [wantsClaim, wantedDomain, visibleDomains, setSearchParams]);
 
-  const items = mailboxes ?? [];
+  const allItems = mailboxes ?? [];
+  const addresses = useMemo(() => allItems.map((mailbox) => mailbox.address), [allItems]);
+  const items = claudeFilter && claude
+    ? allItems.filter((mailbox) => claudeStatusOf(claude, mailbox.address) === claudeFilter)
+    : allItems;
   /** 页面上的认领按钮不预选域名 */
   const openClaim = () => {
     setClaimDomain(undefined);
@@ -310,7 +320,7 @@ export function MailboxesPage() {
         <Skeleton className="h-40 w-full rounded-lg" />
       ) : isError ? (
         <QueryErrorState error={error} onRetry={() => void refetch()} />
-      ) : items.length === 0 ? (
+      ) : allItems.length === 0 ? (
         <EmptyState
           icon={AtSign}
           title="还没有认领任何地址"
@@ -318,45 +328,56 @@ export function MailboxesPage() {
           action={<Button disabled={!visibleDomains?.length} onClick={openClaim}>认领地址</Button>}
           className="rounded-lg border border-line bg-surface"
         />
-      ) : isMobile ? (
-        <MailboxCards items={items} proxies={proxies} onEdit={setEditing} onRelease={setReleasing} onShare={setSharing} />
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>地址</TableHead>
-              <TableHead>备注</TableHead>
-              <TableHead>邮件数</TableHead>
-              <TableHead>认领时间</TableHead>
-              <TableHead className="text-right">操作</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {items.map((mailbox) => (
-              <TableRow key={mailbox.id}>
-                <TableCell>
-                  <AddressCell address={mailbox.address} proxy={proxies.get(mailbox.address.toLowerCase())} />
-                </TableCell>
-                <TableCell className="text-ink-secondary">{mailbox.displayName || '—'}</TableCell>
-                <TableCell className="text-ink-secondary">{mailbox.messageCount}</TableCell>
-                <TableCell className="text-ink-tertiary">{formatDateTime(mailbox.createdAt)}</TableCell>
-                <TableCell>
-                  <div className="flex items-center justify-end gap-1">
-                    <IconButton size="sm" aria-label={`共享 ${mailbox.address}`} onClick={() => setSharing(mailbox)}>
-                      <Share2 className="size-4" />
-                    </IconButton>
-                    <IconButton size="sm" aria-label="编辑备注" onClick={() => setEditing(mailbox)}>
-                      <Pencil className="size-4" />
-                    </IconButton>
-                    <IconButton size="sm" aria-label="释放地址" onClick={() => setReleasing(mailbox)}>
-                      <Trash2 className="size-4 text-critical" />
-                    </IconButton>
-                  </div>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+        <>
+          <ClaudeStatusFilter addresses={addresses} byAddress={claude} value={claudeFilter} onChange={setClaudeFilter} />
+          {items.length === 0 ? (
+            <p className="rounded-lg border border-line bg-surface p-6 text-center text-sm text-ink-tertiary">没有该状态的邮箱。</p>
+          ) : isMobile ? (
+            <MailboxCards items={items} proxies={proxies} claude={claude} onEdit={setEditing} onRelease={setReleasing} onShare={setSharing} />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>地址</TableHead>
+                  <TableHead>Claude</TableHead>
+                  <TableHead>备注</TableHead>
+                  <TableHead>邮件数</TableHead>
+                  <TableHead>认领时间</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((mailbox) => (
+                  <TableRow key={mailbox.id}>
+                    <TableCell>
+                      <AddressCell address={mailbox.address} proxy={proxies.get(mailbox.address.toLowerCase())} />
+                    </TableCell>
+                    <TableCell>
+                      <ClaudeStatusBadge byAddress={claude} address={mailbox.address} />
+                    </TableCell>
+                    <TableCell className="text-ink-secondary">{mailbox.displayName || '—'}</TableCell>
+                    <TableCell className="text-ink-secondary">{mailbox.messageCount}</TableCell>
+                    <TableCell className="text-ink-tertiary">{formatDateTime(mailbox.createdAt)}</TableCell>
+                    <TableCell>
+                      <div className="flex items-center justify-end gap-1">
+                        <IconButton size="sm" aria-label={`共享 ${mailbox.address}`} onClick={() => setSharing(mailbox)}>
+                          <Share2 className="size-4" />
+                        </IconButton>
+                        <IconButton size="sm" aria-label="编辑备注" onClick={() => setEditing(mailbox)}>
+                          <Pencil className="size-4" />
+                        </IconButton>
+                        <IconButton size="sm" aria-label="释放地址" onClick={() => setReleasing(mailbox)}>
+                          <Trash2 className="size-4 text-critical" />
+                        </IconButton>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </>
       )}
 
       <section className="mt-8" aria-label="共享给我的邮箱">

@@ -13,7 +13,7 @@ import {
   useState,
 } from 'react';
 import { Link, type NavigateFunction, useNavigate } from 'react-router-dom';
-import type { Mailbox, ProxyBindingView } from '@hpc-mail/shared';
+import type { ClaudeAccountStatus, Mailbox, MailboxClaudeStatus, ProxyBindingView } from '@hpc-mail/shared';
 import { invalidateMailboxOwnership } from '@/api/query-keys';
 import { mailboxApi } from '@/api/resources';
 import { PageHeader } from '@/components/page-header';
@@ -37,6 +37,7 @@ import { formatDateTime } from '@/lib/format';
 import { useIsMobile } from '@/lib/use-media-query';
 import { useMailboxesQuery } from '@/features/mailboxes/use-mailboxes';
 import { BindProxyDialog } from '@/features/admin/proxies/bind-proxy-dialog';
+import { ClaudeStatusBadge, ClaudeStatusFilter, claudeStatusOf, useClaudeStatus } from '@/features/mailboxes/claude-status';
 import { proxyEndpoint, proxyTitle } from '@/features/admin/proxies/proxy-meta';
 import { TransferMailboxDialog } from './transfer-mailbox-dialog';
 import { useAddressProxies } from './use-address-proxies';
@@ -128,9 +129,12 @@ interface RowActions {
 /** 地址 → 绑定的代理（null = 未绑定；不在 Map 里 = 尚未查到） */
 type ProxyMap = Map<string, ProxyBindingView | null>;
 
+type ClaudeMap = Map<string, MailboxClaudeStatus> | undefined;
+
 interface AddressListProps {
   mailboxes: Mailbox[];
   proxies: ProxyMap;
+  claude: ClaudeMap;
   actions: RowActions;
 }
 
@@ -199,13 +203,14 @@ function useWindowRows<T extends HTMLElement>(mailboxes: Mailbox[], estimateSize
 interface RowProps {
   mailbox: Mailbox;
   proxy: ProxyBindingView | null | undefined;
+  claude: ClaudeMap;
   index: number;
   measureElement: (node: Element | null) => void;
   navigate: NavigateFunction;
   actions: RowActions;
 }
 
-const AddressTableRow = memo(function AddressTableRow({ mailbox, proxy, index, measureElement, navigate, actions }: RowProps) {
+const AddressTableRow = memo(function AddressTableRow({ mailbox, proxy, claude, index, measureElement, navigate, actions }: RowProps) {
   return (
     <TableRow ref={measureElement} data-index={index} aria-rowindex={index + 2}>
       <TableCell className="truncate font-medium">
@@ -215,6 +220,9 @@ const AddressTableRow = memo(function AddressTableRow({ mailbox, proxy, index, m
         {mailbox.ownerUsername || '—'}
       </TableCell>
       <TableCell className="text-ink-secondary">{mailbox.messageCount}</TableCell>
+      <TableCell>
+        <ClaudeStatusBadge byAddress={claude} address={mailbox.address} />
+      </TableCell>
       <TableCell className="truncate">
         <ProxyCell binding={proxy} />
       </TableCell>
@@ -254,12 +262,12 @@ const AddressTableRow = memo(function AddressTableRow({ mailbox, proxy, index, m
 function SpacerRow({ height }: { height: number }) {
   return (
     <tr aria-hidden="true">
-      <td colSpan={6} className="p-0" style={{ height }} />
+      <td colSpan={7} className="p-0" style={{ height }} />
     </tr>
   );
 }
 
-const AddressTable = memo(function AddressTable({ mailboxes, proxies, actions }: AddressListProps) {
+const AddressTable = memo(function AddressTable({ mailboxes, proxies, claude, actions }: AddressListProps) {
   const navigate = useNavigate();
   const { listRef, rows, measureElement, before, after } = useWindowRows<HTMLTableSectionElement>(mailboxes, 57);
   return (
@@ -269,7 +277,8 @@ const AddressTable = memo(function AddressTable({ mailboxes, proxies, actions }:
         <col />
         <col className="w-[13%]" />
         <col className="w-[8%]" />
-        <col className="w-[14%]" />
+        <col className="w-[11%]" />
+        <col className="w-[12%]" />
         <col className="w-[17%]" />
         <col className="w-52" />
       </colgroup>
@@ -278,6 +287,7 @@ const AddressTable = memo(function AddressTable({ mailboxes, proxies, actions }:
           <TableHead>地址</TableHead>
           <TableHead>归属用户</TableHead>
           <TableHead>邮件数</TableHead>
+          <TableHead>Claude</TableHead>
           <TableHead>代理</TableHead>
           <TableHead>认领时间</TableHead>
           <TableHead className="text-right">操作</TableHead>
@@ -293,6 +303,7 @@ const AddressTable = memo(function AddressTable({ mailboxes, proxies, actions }:
               key={mailbox.id}
               mailbox={mailbox}
               proxy={proxies.get(mailbox.address.toLowerCase())}
+              claude={claude}
               index={row.index}
               measureElement={measureElement}
               navigate={navigate}
@@ -309,6 +320,7 @@ const AddressTable = memo(function AddressTable({ mailboxes, proxies, actions }:
 const AddressCard = memo(function AddressCard({
   mailbox,
   proxy,
+  claude,
   index,
   total,
   measureElement,
@@ -325,6 +337,7 @@ const AddressCard = memo(function AddressCard({
       subtitle={`归属 ${mailbox.ownerUsername || '—'}`}
       meta={
         <>
+          <ClaudeStatusBadge byAddress={claude} address={mailbox.address} />
           <span>{mailbox.messageCount} 封邮件</span>
           <span>{formatDateTime(mailbox.createdAt)} 认领</span>
           {proxy && <span>代理 #{proxy.proxy.id}</span>}
@@ -366,7 +379,7 @@ const AddressCard = memo(function AddressCard({
   );
 });
 
-const AddressCards = memo(function AddressCards({ mailboxes, proxies, actions }: AddressListProps) {
+const AddressCards = memo(function AddressCards({ mailboxes, proxies, claude, actions }: AddressListProps) {
   const navigate = useNavigate();
   const { listRef, rows, measureElement, before, after } = useWindowRows<HTMLUListElement>(mailboxes, 90);
   return (
@@ -380,6 +393,7 @@ const AddressCards = memo(function AddressCards({ mailboxes, proxies, actions }:
             key={mailbox.id}
             mailbox={mailbox}
             proxy={proxies.get(mailbox.address.toLowerCase())}
+            claude={claude}
             index={row.index}
             total={mailboxes.length}
             measureElement={measureElement}
@@ -419,15 +433,18 @@ export function AddressesPage() {
   // 代理列：对全部已加载地址按 500 个一批查询（与搜索无关，输入关键词不会重新请求）
   const allAddresses = useMemo(() => (mailboxes ?? []).map((m) => m.address), [mailboxes]);
   const { byAddress: proxies } = useAddressProxies(allAddresses);
+  const { byAddress: claude } = useClaudeStatus(true);
+  const [claudeFilter, setClaudeFilter] = useState<ClaudeAccountStatus | null>(null);
 
   const filtered = useMemo(() => {
     const term = deferredQ.trim().toLowerCase();
-    const list = mailboxes ?? [];
+    let list = mailboxes ?? [];
+    if (claudeFilter && claude) list = list.filter((m) => claudeStatusOf(claude, m.address) === claudeFilter);
     if (!term) return list;
     return list.filter(
       (m) => m.address.includes(term) || (m.ownerUsername ?? '').toLowerCase().includes(term),
     );
-  }, [mailboxes, deferredQ]);
+  }, [mailboxes, deferredQ, claudeFilter, claude]);
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -436,6 +453,7 @@ export function AddressesPage() {
         <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-tertiary" />
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索地址或用户名" className="pl-9" />
       </div>
+      <ClaudeStatusFilter addresses={allAddresses} byAddress={claude} value={claudeFilter} onChange={setClaudeFilter} />
 
       {isLoading ? (
         <Skeleton className="h-40 w-full rounded-lg" />
@@ -444,13 +462,13 @@ export function AddressesPage() {
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={AtSign}
-          title={deferredQ ? '没有匹配的地址' : '还没有任何认领地址'}
+          title={deferredQ || claudeFilter ? '没有匹配的地址' : '还没有任何认领地址'}
           className="rounded-lg border border-line bg-surface"
         />
       ) : isMobile ? (
-        <AddressCards mailboxes={filtered} proxies={proxies} actions={actions} />
+        <AddressCards mailboxes={filtered} proxies={proxies} claude={claude} actions={actions} />
       ) : (
-        <AddressTable mailboxes={filtered} proxies={proxies} actions={actions} />
+        <AddressTable mailboxes={filtered} proxies={proxies} claude={claude} actions={actions} />
       )}
 
       <ForceReleaseDialog mailbox={releasing} onClose={() => setReleasing(null)} />

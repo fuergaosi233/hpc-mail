@@ -72,6 +72,9 @@ export function buildSessionOpenApiSpec(origin: string) {
       post: operation('Claim an address on a configured domain', ref('Mailbox'), { request: 'ClaimMailboxRequest', status: 201,
         description: 'Claim only a domain returned by /domains. Existing history at the address becomes visible to the claimant. Ordinary users obey their effective public or dedicated domain/global/per-domain quotas and system reserved-prefix restrictions. Dedicated policies do not revoke existing owned mailboxes. Does not provision a domain or Email Routing. Optional strategy=claude rejects any historical Claude suspension with 403 forbidden, including for administrators and hosted domains; checked atomically at insertion. Omitted or uniform preserves ordinary claims.' }),
     },
+    '/mailboxes/claude-status': { get: operation('Claude account stage of each mailbox', array(ref('MailboxClaudeStatus')), {
+      parameters: [query('all', { type: 'string', enum: ['1', 'true', '0', 'false'] }, 'Administrator only: every claimed mailbox instead of the caller\'s own.')],
+      description: 'Every mailbox is assumed to register Claude. Combines existing official mail with durable per-address facts that survive permanent deletion. Only mailboxes with official mail or facts are returned; the rest are pending.' }) },
     '/mailboxes/shared': { get: operation('List inboxes shared with the caller', array(ref('SharedMailbox')), { description: 'Read-only inbound access; no sending, deletion or owner notifications. The read state of shared mail belongs to the owner: readers cannot change it, and it is excluded from their unread count and unread=1 list filter. Stars are personal.' }) },
     '/mailboxes/shares': {
       get: operation('List grants on caller-owned mailboxes', array(ref('MailboxShareGrant'))),

@@ -165,3 +165,31 @@ export interface SharedMailboxView {
   displayName: string;
   ownerUsername: string;
 }
+
+/**
+ * 每个邮箱默认都会注册 Claude，按官方来信推断账号所处阶段（根据历史来信判定，未校验 DKIM）：
+ * pending 还没收到官方来信；signing_in 只收到登录链接等、尚无注册迹象；registered 收到欢迎信或产品邮件；
+ * paid 收到收据或订阅确认；suspended 收到封号信（不论是否付费）。优先级 suspended > paid > registered > signing_in > pending。
+ */
+export const CLAUDE_ACCOUNT_STATUSES = ['pending', 'signing_in', 'registered', 'paid', 'suspended'] as const;
+export type ClaudeAccountStatus = (typeof CLAUDE_ACCOUNT_STATUSES)[number];
+
+/** GET /api/mailboxes/claude-status：只返回有官方来信或账号事实的地址，缺席即 pending */
+export interface MailboxClaudeStatus {
+  address: string;
+  status: Exclude<ClaudeAccountStatus, 'pending'>;
+  /** 付费过（被封后仍为 true） */
+  paid: boolean;
+  /** 最早一封官方来信时间 */
+  firstSeenAt: string | null;
+  suspendedAt: string | null;
+  /** 最近一封官方来信：现存邮件里才有（邮件永久删除后只剩账号事实） */
+  lastMailAt: string | null;
+  lastSubject: string | null;
+  /** 订阅确认主题里的套餐（Pro/Max/Team），只有收据时为 null */
+  plan: string | null;
+  /** 最近一封收据或订阅确认的时间（现存邮件） */
+  lastPaidAt: string | null;
+  /** 按月订阅推算的下次续费日 = lastPaidAt + 1 个日历月；已封号或无付款来信为 null。过了这天还没有新收据即可能未续费 */
+  nextRenewalAt: string | null;
+}

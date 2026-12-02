@@ -20,6 +20,7 @@ import {
   listMailboxShares, listSharedMailboxes, replaceMailboxShares, revokeMailboxShare, shareMailboxes,
 } from '../services/mailbox-share.js';
 import { searchUsers } from '../services/user.js';
+import { listMailboxClaudeStatus } from '../services/claude-facts.js';
 import type { AppContext } from '../types.js';
 
 const app = new Hono<AppContext>();
@@ -32,6 +33,14 @@ app.get('/', async (c) => {
   if (all && user.role !== 'admin') throw new AppError('forbidden', '需要管理员权限');
   const list = await listMailboxes(c.env, all ? { all: true } : { userId: user.id });
   return ok(c, list);
+});
+
+/** 每个邮箱的 Claude 账号阶段（根据官方来信判定）；admin ?all=1 看全站 */
+app.get('/claude-status', async (c) => {
+  const user = c.get('user')!;
+  const all = parseBooleanFlag(c.req.query('all'));
+  if (all && user.role !== 'admin') throw new AppError('forbidden', '需要管理员权限');
+  return ok(c, await listMailboxClaudeStatus(c.env, all ? { all: true } : { userId: user.id }));
 });
 
 /** 分享给我的邮箱（只读，不能当发件身份） */

@@ -9,6 +9,7 @@ shell 示例复用 [入口指南](../skill.md) 的 `hpc()`。邮箱 CRUD 在 JWT
 | `GET /domains` | `data` 为域名字符串数组；系统域名之后附上已生效的托管域名：普通用户为自己拥有或被共享的，管理员为全部 | `data:{domains:[...]}`，任一有效 Key，范围同左 |
 | `GET /mailboxes` | 自己认领的数组 | 同左，`mailbox.read` |
 | `GET /mailboxes?all=1` | 管理员全站数组；普通用户不能请求全站范围 | 同左，`mailbox.read` 加管理员角色 |
+| `GET /mailboxes/claude-status[?all=1]` | 每个邮箱的 Claude 账号阶段，见下文；`all=1` 仅管理员 | 无，JWT 专用 |
 | `GET /mailboxes/shared` | 分享给自己的只读管理员邮箱数组 | 同左，`mailbox.read` |
 | `GET /mailboxes/availability?localPart=…&domain=…&strategy=claude` | `{address,available,reason?}` | 同左，`mailbox.read` |
 | `POST /mailboxes/availability/batch` | `{items:[{localPart,domain,strategy?}...]}`（1–999 个）→ 按请求顺序的 availability 数组 | 无，JWT 专用 |
@@ -19,6 +20,8 @@ shell 示例复用 [入口指南](../skill.md) 的 `hpc()`。邮箱 CRUD 在 JWT
 | `DELETE /mailboxes/:id` | `{success:true,deletedMessages}` | 同左，`mailbox.write` |
 
 邮箱字段 `id,address,domain,userId,displayName,messageCount,createdAt`；管理员全站列表还有 `ownerUsername`。共享视图字段为 `mailboxId,address,domain,displayName,ownerUsername`，其 mailboxId 不是自己的发件权限。`messageCount` 包括地址下历史与软删除记录，不应作为是否删除历史的唯一依据。
+
+`claude-status` 假定每个邮箱都会注册 Claude，按官方来信（发件人与主题，未校验 DKIM）推断阶段，只返回有官方来信或历史事实的地址：`[{address,status,paid,firstSeenAt,suspendedAt,lastMailAt,lastSubject}]`。`status` 优先级为 `suspended`（收到封号信，`paid` 表示封号前是否付费）> `paid`（收据或订阅确认）> `registered`（欢迎信或 Claude 产品邮件）> `signing_in`（只有登录链接等官方来信）；不在数组里的邮箱即 `pending`（待注册）。现存邮件实时生效，永久删除后由地址事实保留注册/付费/封号，此时 `lastMailAt`、`lastSubject` 为 null。
 
 `strategy` 为可选的 `uniform|claude`，单项认领请求体、单项可用性 query 和两种批量请求的每个 item 均接受。缺省或 `uniform` 保持普通认领；`claude` 是「Claude 0 封号」：域名只要存在任意历史封号事实就拒绝，包括管理员与托管域名，且不受旧付费/比例阈值影响。实际写入会在 INSERT/批量事务内复核，规划或检查之后新出现的封号也会拒绝，错误为 `forbidden`，message 为“该域名有 Claude 封号记录，不能在 Claude 0 封号模式下认领”。手动改后缀、单个重新随机及最终提交都须保留 `strategy=claude`。
 

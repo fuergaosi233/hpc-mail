@@ -1,4 +1,5 @@
 import type {
+  MailboxClaudeStatus,
   MailboxTransferResult,
   TransferMailboxRequest,
   UserSearchResults,
@@ -103,6 +104,8 @@ export const notifyPrefsApi = {
 // ---- 邮箱 ----
 export const mailboxApi = {
   list: (all = false) => api.get<Mailbox[]>('/mailboxes', { query: { all: all ? 1 : undefined } }),
+  claudeStatus: (all = false) =>
+    api.get<MailboxClaudeStatus[]>('/mailboxes/claude-status', { query: { all: all ? 1 : undefined } }),
   claim: (body: ClaimMailboxRequest) => api.post<Mailbox, ClaimMailboxRequest>('/mailboxes', body),
   update: (id: number, body: UpdateMailboxRequest) =>
     api.put<Mailbox, UpdateMailboxRequest>(`/mailboxes/${id}`, body),
